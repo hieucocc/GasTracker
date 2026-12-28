@@ -1,23 +1,67 @@
 import SwiftUI
 import SwiftData
 import Charts
+import CoreLocation
 
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.openURL) private var openURL
     @Query(sort: \GasPriceEntry.date, order: .reverse) private var history: [GasPriceEntry]
+
+    @AppStorage("userLocationText") private var userLocationText = "Richmond Centre, Richmond, BC"
+    @AppStorage("selectedCity") private var selectedCityRaw = CityOption.richmond.rawValue
 
     @State private var liveRows: [GasStationRow] = []
     @State private var statusText = "Đang tải..."
     @State private var reloadTrigger = UUID()
     @State private var showWebView = false
     @State private var chartMode: ChartMode = .daily
+    @State private var sortMode: SortMode = .price
+    @State private var isEditingLocation = false
+    @State private var locationInput = ""
+    @State private var userCoordinate: CLLocation?
+    @State private var stationDistances: [String: Double] = [:]
 
     enum ChartMode: String, CaseIterable {
         case daily = "Theo ngày"
         case monthly = "Theo tháng"
     }
 
-    private let targetURL = URL(string: "https://www.richmond-news.com/gas-prices")!
+    enum SortMode: String, CaseIterable {
+        case price = "Giá"
+        case distance = "Gần nhất"
+        case brand = "Cây xăng"
+    }
+
+    enum CityOption: String, CaseIterable, Identifiable {
+        case richmond = "Richmond"
+        case vancouver = "Vancouver"
+        case burnaby = "Burnaby"
+        case northShore = "North Shore"
+        case triCities = "Tri-Cities"
+        case delta = "Delta"
+
+        var id: String { rawValue }
+
+        var url: URL {
+            switch self {
+            case .richmond: return URL(string: "https://www.richmond-news.com/gas-prices")!
+            case .vancouver: return URL(string: "https://www.vancouverisawesome.com/gas-prices")!
+            case .burnaby: return URL(string: "https://www.burnabynow.com/gas-prices")!
+            case .northShore: return URL(string: "https://www.nsnews.com/gas-prices")!
+            case .triCities: return URL(string: "https://www.tricitynews.com/gas-prices")!
+            case .delta: return URL(string: "https://www.delta-optimist.com/gas-prices")!
+            }
+        }
+    }
+
+    private var selectedCity: CityOption {
+        CityOption(rawValue: selectedCityRaw) ?? .richmond
+    }
+
+    private var targetURL: URL {
+        selectedCity.url
+    }
 
     var body: some View {
         TabView {
@@ -33,9 +77,68 @@ struct ContentView: View {
         }
     }
 
+    private var sortedRows: [GasStationRow] {
+        switch sortMode {
+        case .price:
+            return liveRows.sorted { $0.price < $1.price }
+        case .distance:
+            return liveRows.sorted {
+                let d0 = stationDistances[$0.address] ?? .greatestFiniteMagnitude
+                let d1 = stationDistances[$1.address] ?? .greatestFiniteMagnitude
+                if d0 != d1 { return d0 < d1 }
+                return $0.price < $1.price
+            }
+        case .brand:
+            return liveRows.sorted {
+                if $0.station != $1.station { return $0.station.localizedCaseInsensitiveCompare($1.station) == .orderedAscending }
+                return $0.price < $1.price
+            }
+        }
+    }
+
     private var liveTab: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                HStack {
+                    Image(systemName: "mappin.and.ellipse")
+                        .foregroundStyle(.red)
+                    if isEditingLocation {
+                        TextField("Nhập địa chỉ của bạn...", text: $locationInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                            .submitLabel(.done)
+                            .onSubmit {
+                                applyNewLocation()
+                            }
+                        Button("Lưu") {
+                            applyNewLocation()
+                        }
+                        .font(.caption.bold())
+                    } else {
+                        Text(userLocationText)
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Đổi vị trí") {
+                            locationInput = userLocationText
+                            isEditingLocation = true
+                        }
+                        .font(.caption)
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground))
+
+                Picker("Sắp xếp", selection: $sortMode) {
+                    ForEach(SortMode.allCases, id: \.self) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+
                 HStack {
                     Text(statusText)
                         .font(.caption)
@@ -47,7 +150,7 @@ struct ContentView: View {
                     .font(.caption)
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 6)
+                .padding(.bottom, 4)
 
                 if showWebView {
                     GasWebFetcher(
@@ -56,6 +159,7 @@ struct ContentView: View {
                         onDataExtracted: { rows in
                             liveRows = rows
                             saveLowestIfNeeded(rows)
+                            Task { await updateDistances() }
                         },
                         onStatusChange: { statusText = $0 }
                     )
@@ -67,6 +171,7 @@ struct ContentView: View {
                         onDataExtracted: { rows in
                             liveRows = rows
                             saveLowestIfNeeded(rows)
+                            Task { await updateDistances() }
                         },
                         onStatusChange: { statusText = $0 }
                     )
@@ -74,27 +179,40 @@ struct ContentView: View {
                     .opacity(0.01)
                 }
 
-                List(liveRows) { row in
-                    HStack {
-                        Text(String(format: "%.1f", row.price))
-                            .font(.headline.monospacedDigit())
-                            .foregroundStyle(.green)
-                            .frame(width: 58, alignment: .leading)
+                List(sortedRows) { row in
+                    Button {
+                        openInGoogleMaps(row)
+                    } label: {
+                        HStack {
+                            Text(String(format: "%.1f", row.price))
+                                .font(.headline.monospacedDigit())
+                                .foregroundStyle(.green)
+                                .frame(width: 58, alignment: .leading)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(row.station)
-                                .font(.headline)
-                            Text("\(row.address), \(row.city)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.station)
+                                    .font(.headline)
+                                Text("\(row.address), \(row.city)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Spacer()
+
+                            VStack(alignment: .trailing, spacing: 2) {
+                                if let km = stationDistances[row.address] {
+                                    Text(String(format: "%.1f km", km))
+                                        .font(.caption.bold().monospacedDigit())
+                                        .foregroundStyle(.blue)
+                                }
+                                Text(row.time)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-
-                        Spacer()
-
-                        Text(row.time)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
                 .listStyle(.plain)
                 .overlay {
@@ -107,8 +225,20 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("Giá xăng Richmond")
+            .navigationTitle("Giá xăng \(selectedCity.rawValue)")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Picker("Thành phố", selection: $selectedCityRaw) {
+                        ForEach(CityOption.allCases) { city in
+                            Text(city.rawValue).tag(city.rawValue)
+                        }
+                    }
+                    .onChange(of: selectedCityRaw) { _, _ in
+                        liveRows = []
+                        stationDistances.removeAll()
+                        reloadTrigger = UUID()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         reloadTrigger = UUID()
@@ -234,6 +364,48 @@ struct ContentView: View {
         }) else { return nil }
 
         return Calendar.current.weekdaySymbols[best.key - 1]
+    }
+
+    private func applyNewLocation() {
+        let trimmed = locationInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            userLocationText = trimmed
+            stationDistances.removeAll()
+            Task { await updateDistances() }
+        }
+        isEditingLocation = false
+    }
+
+    private func updateDistances() async {
+        let geocoder = CLGeocoder()
+        guard let userPlacemark = try? await geocoder.geocodeAddressString(userLocationText).first,
+              let userLoc = userPlacemark.location else {
+            return
+        }
+        userCoordinate = userLoc
+
+        for row in liveRows {
+            if stationDistances[row.address] != nil { continue }
+            let query = "\(row.address), \(row.city), BC, Canada"
+            if let placemark = try? await geocoder.geocodeAddressString(query).first,
+               let loc = placemark.location {
+                let km = userLoc.distance(from: loc) / 1000.0
+                stationDistances[row.address] = km
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    private func openInGoogleMaps(_ row: GasStationRow) {
+        let destination = "\(row.station), \(row.address), \(row.city), BC, Canada"
+        guard let encoded = destination.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return }
+
+        if let appURL = URL(string: "comgooglemaps://?daddr=\(encoded)&directionsmode=driving"),
+           UIApplication.shared.canOpenURL(appURL) {
+            openURL(appURL)
+        } else if let webURL = URL(string: "https://www.google.com/maps/dir/?api=1&destination=\(encoded)&travelmode=driving") {
+            openURL(webURL)
+        }
     }
 }
 
