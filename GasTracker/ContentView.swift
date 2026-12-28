@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var sortMode: SortMode = .price
     @State private var isEditingLocation = false
     @State private var locationInput = ""
+    @State private var addressCompleter = AddressCompleter()
     @State private var userCoordinate: CLLocation?
     @State private var stationDistances: [String: Double] = [:]
 
@@ -99,36 +100,78 @@ struct ContentView: View {
     private var liveTab: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                HStack {
-                    Image(systemName: "mappin.and.ellipse")
-                        .foregroundStyle(.red)
-                    if isEditingLocation {
-                        TextField("Nhập địa chỉ của bạn...", text: $locationInput)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.caption)
-                            .submitLabel(.done)
-                            .onSubmit {
+                // Location Card
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.red)
+                        if isEditingLocation {
+                            TextField("Nhập địa chỉ của bạn...", text: $locationInput)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.subheadline)
+                                .submitLabel(.done)
+                                .onChange(of: locationInput) { _, newValue in
+                                    addressCompleter.updateQuery(newValue)
+                                }
+                                .onSubmit {
+                                    applyNewLocation()
+                                }
+                            Button("Lưu") {
                                 applyNewLocation()
                             }
-                        Button("Lưu") {
-                            applyNewLocation()
+                            .font(.subheadline.bold())
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        } else {
+                            Text(userLocationText)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("Đổi") {
+                                locationInput = userLocationText
+                                isEditingLocation = true
+                            }
+                            .font(.subheadline.bold())
                         }
-                        .font(.caption.bold())
-                    } else {
-                        Text(userLocationText)
-                            .font(.caption)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("Đổi vị trí") {
-                            locationInput = userLocationText
-                            isEditingLocation = true
+                    }
+                    .padding(12)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal)
+                    .padding(.top, 6)
+
+                    if isEditingLocation && !addressCompleter.suggestions.isEmpty {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(addressCompleter.suggestions, id: \.self) { item in
+                                Button {
+                                    let full = item.subtitle.isEmpty ? item.title : "\(item.title), \(item.subtitle)"
+                                    locationInput = full
+                                    addressCompleter.suggestions = []
+                                    applyNewLocation()
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.title)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(.primary)
+                                        if !item.subtitle.isEmpty {
+                                            Text(item.subtitle)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                }
+                                .buttonStyle(.plain)
+                                Divider()
+                            }
                         }
-                        .font(.caption)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal)
+                        .padding(.top, 4)
                     }
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .background(Color(.secondarySystemBackground))
 
                 Picker("Sắp xếp", selection: $sortMode) {
                     ForEach(SortMode.allCases, id: \.self) { mode in
@@ -137,20 +180,20 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal)
-                .padding(.vertical, 6)
+                .padding(.vertical, 10)
 
                 HStack {
                     Text(statusText)
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(showWebView ? "Ẩn Web" : "Hiện Web") {
                         showWebView.toggle()
                     }
-                    .font(.caption)
+                    .font(.subheadline)
                 }
                 .padding(.horizontal)
-                .padding(.bottom, 4)
+                .padding(.bottom, 6)
 
                 if showWebView {
                     GasWebFetcher(
@@ -179,42 +222,62 @@ struct ContentView: View {
                     .opacity(0.01)
                 }
 
-                List(sortedRows) { row in
-                    Button {
-                        openInGoogleMaps(row)
-                    } label: {
-                        HStack {
-                            Text(String(format: "%.1f", row.price))
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(.green)
-                                .frame(width: 58, alignment: .leading)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(sortedRows) { row in
+                            Button {
+                                openInGoogleMaps(row)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(spacing: 2) {
+                                        Text(String(format: "%.1f", row.price))
+                                            .font(.title2.bold().monospacedDigit())
+                                            .foregroundStyle(.green)
+                                        Text("¢/L")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .frame(width: 70)
 
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.station)
-                                    .font(.headline)
-                                Text("\(row.address), \(row.city)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(row.station)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        Text("\(row.address), \(row.city)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
 
-                            Spacer()
+                                    Spacer()
 
-                            VStack(alignment: .trailing, spacing: 2) {
-                                if let km = stationDistances[row.address] {
-                                    Text(String(format: "%.1f km", km))
-                                        .font(.caption.bold().monospacedDigit())
-                                        .foregroundStyle(.blue)
+                                    VStack(alignment: .trailing, spacing: 4) {
+                                        if let km = stationDistances[row.address] {
+                                            Text(String(format: "%.1f km", km))
+                                                .font(.subheadline.bold().monospacedDigit())
+                                                .foregroundStyle(.cyan)
+                                        }
+                                        HStack(spacing: 4) {
+                                            Text(row.time)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                            Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
+                                                .font(.subheadline)
+                                                .foregroundStyle(.blue)
+                                        }
+                                    }
                                 }
-                                Text(row.time)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                .padding(14)
+                                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
                 }
-                .listStyle(.plain)
+                .background(Color(.systemGroupedBackground))
                 .overlay {
                     if liveRows.isEmpty {
                         ContentUnavailableView(
